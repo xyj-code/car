@@ -1,0 +1,6 @@
+string goal_json
+---
+bool success
+string result_json
+---
+string feedback_json

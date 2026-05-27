@@ -1,0 +1,1 @@
+cv_bridge;darknet_ros_msgs;geometry_msgs;launch;launch_ros;rcl_interfaces;rclpy;sensor_msgs;simple_follower;std_msgs;turn_on_wheeltec_robot;python3-numpy;python3-opencv;rosidl_default_runtime

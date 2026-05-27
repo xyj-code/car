@@ -1,0 +1,16 @@
+// generated from rosidl_adapter/resource/msg.idl.em
+// with input from interfaces/msg/TrafficSignDetections.msg
+// generated code does not contain a copyright notice
+
+#include "interfaces/msg/TrafficSignDetection.idl"
+#include "std_msgs/msg/Header.idl"
+
+module interfaces {
+  module msg {
+    struct TrafficSignDetections {
+      std_msgs::msg::Header header;
+
+      sequence<interfaces::msg::TrafficSignDetection> detections;
+    };
+  };
+};

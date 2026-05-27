@@ -1,0 +1,4 @@
+
+# Large/generated local files
+.codex_video_deps/
+*.pth

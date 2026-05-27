@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>wheeltec_yolo_action</name>
+  <version>0.1.0</version>
+  <description>ROS 2 Humble migration of wheeltec_yolo_action for Jetson Orin NX on Ubuntu 22.04.</description>
+  <maintainer email="jetson@example.com">codex</maintainer>
+  <license>Proprietary</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <build_depend>rosidl_default_generators</build_depend>
+
+  <depend>cv_bridge</depend>
+  <depend>darknet_ros_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>launch</depend>
+  <depend>launch_ros</depend>
+  <depend>rcl_interfaces</depend>
+  <depend>rclpy</depend>
+  <depend>sensor_msgs</depend>
+  <depend>simple_follower</depend>
+  <depend>std_msgs</depend>
+  <exec_depend>turn_on_wheeltec_robot</exec_depend>
+
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <exec_depend>rosidl_default_runtime</exec_depend>
+  <member_of_group>rosidl_interface_packages</member_of_group>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

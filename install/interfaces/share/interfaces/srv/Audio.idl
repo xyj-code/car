@@ -1,0 +1,15 @@
+// generated from rosidl_adapter/resource/srv.idl.em
+// with input from interfaces/srv/Audio.srv
+// generated code does not contain a copyright notice
+
+
+module interfaces {
+  module srv {
+    struct Audio_Request {
+      string request_json;
+    };
+    struct Audio_Response {
+      string response_json;
+    };
+  };
+};

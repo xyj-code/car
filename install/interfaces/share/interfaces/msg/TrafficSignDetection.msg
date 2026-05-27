@@ -1,0 +1,11 @@
+std_msgs/Header header
+string class_name
+int32 legacy_sign_id
+float32 confidence
+int32 xmin
+int32 ymin
+int32 xmax
+int32 ymax
+float32 area_ratio
+bool confirmed
+string source

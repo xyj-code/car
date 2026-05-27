@@ -1,0 +1,25 @@
+// generated from rosidl_adapter/resource/msg.idl.em
+// with input from interfaces/msg/TrafficRuleInput.msg
+// generated code does not contain a copyright notice
+
+#include "std_msgs/msg/Header.idl"
+
+module interfaces {
+  module msg {
+    struct TrafficRuleInput {
+      std_msgs::msg::Header header;
+
+      int32 legacy_sign_id;
+
+      string class_name;
+
+      float confidence;
+
+      float area_ratio;
+
+      boolean confirmed;
+
+      string source;
+    };
+  };
+};

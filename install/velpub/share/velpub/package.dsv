@@ -1,0 +1,8 @@
+source;share/velpub/hook/cmake_prefix_path.ps1
+source;share/velpub/hook/cmake_prefix_path.dsv
+source;share/velpub/hook/cmake_prefix_path.sh
+source;share/velpub/local_setup.bash
+source;share/velpub/local_setup.dsv
+source;share/velpub/local_setup.ps1
+source;share/velpub/local_setup.sh
+source;share/velpub/local_setup.zsh

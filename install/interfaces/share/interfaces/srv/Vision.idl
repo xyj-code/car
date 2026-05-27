@@ -1,0 +1,15 @@
+// generated from rosidl_adapter/resource/srv.idl.em
+// with input from interfaces/srv/Vision.srv
+// generated code does not contain a copyright notice
+
+
+module interfaces {
+  module srv {
+    struct Vision_Request {
+      string request_json;
+    };
+    struct Vision_Response {
+      string response_json;
+    };
+  };
+};

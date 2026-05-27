@@ -1,0 +1,48 @@
+/drive_decision_node:
+  ros__parameters:
+    loop_rate_hz: 100.0
+    out_l_center_target: 0.24
+    out_l_vel_z_p: 0.01
+    out_l_vel_z_d: 0.001
+    out_r_center_target: 0.75
+    out_r_vel_z_p: 0.01
+    out_r_vel_z_d: 0.001
+    in_l_center_target: 0.28
+    in_l_vel_y_p: 0.001
+    in_l_vel_y_d: 0.003
+    in_l_vel_z_p: 0.006
+    in_l_vel_z_d: 0.001
+    in_r_center_target: 0.75
+    in_r_vel_y_p: 0.001
+    in_r_vel_y_d: 0.003
+    in_r_vel_z_p: 0.006
+    in_r_vel_z_d: 0.001
+    left_stop_xmin: 97
+    left_stop_ymin: 239
+    left_stop_xmax: 188
+    left_stop_ymax: 294
+    right_stop_xmin: 470
+    right_stop_ymin: 267
+    right_stop_xmax: 559
+    right_stop_ymax: 322
+    road_con_par_rig_min: -100
+    road_con_par_rig_max: -80
+    road_con_par_left_min: 80
+    road_con_par_left_max: 100
+
+/drive_execution_node:
+  ros__parameters:
+    show_debug: false
+    image_topic: /usb_cam/image_raw
+    cmd_vel_topic: /cmd_vel
+    ctrl_topic: /ctrl_data
+    decelerate_topic: /decelerate_data
+    control_flag_topic: /control_flag
+
+/no_map_action:
+  ros__parameters:
+    trigger_count: 2
+    angular_speed: 1.0
+    linear_speed: 0.2
+    turn_duration_sec: 6.3
+    move_duration_sec: 3.0

@@ -1,0 +1,4 @@
+source;share/simple_follower/environment/ament_prefix_path.sh
+source;share/simple_follower/environment/library_path.sh
+source;share/simple_follower/environment/path.sh
+source;share/simple_follower/environment/pythonpath.sh

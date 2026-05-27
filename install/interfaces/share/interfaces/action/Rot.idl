@@ -1,0 +1,20 @@
+// generated from rosidl_adapter/resource/action.idl.em
+// with input from interfaces/action/Rot.action
+// generated code does not contain a copyright notice
+
+
+module interfaces {
+  module action {
+    struct Rot_Goal {
+      string goal_json;
+    };
+    struct Rot_Result {
+      boolean success;
+
+      string result_json;
+    };
+    struct Rot_Feedback {
+      string feedback_json;
+    };
+  };
+};

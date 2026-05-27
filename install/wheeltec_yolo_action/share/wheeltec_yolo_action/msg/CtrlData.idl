@@ -1,0 +1,32 @@
+// generated from rosidl_adapter/resource/msg.idl.em
+// with input from wheeltec_yolo_action/msg/CtrlData.msg
+// generated code does not contain a copyright notice
+
+
+module wheeltec_yolo_action {
+  module msg {
+    struct CtrlData {
+      float mask_x_left;
+
+      float mask_x_right;
+
+      float mask_y_top;
+
+      float mask_y_bot;
+
+      float center_target;
+
+      float vel_x;
+
+      float vel_y_p;
+
+      float vel_y_d;
+
+      float vel_z_p;
+
+      float vel_z_d;
+
+      int8 en;
+    };
+  };
+};

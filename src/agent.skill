@@ -1,0 +1,422 @@
+# Yahboom/Wheeltec line-following file guide
+
+This file explains what each file in this directory is mainly responsible for.
+The real ROS2 runtime may execute the copied files under:
+
+- C:\Users\xyj\Desktop\save\yahboom_ws（new）\install\velpub\lib\velpub
+
+When changing runtime Python code, keep the matching source and install files in sync, or rebuild the workspace.
+
+## Main line-following chain
+
+### detect_line3.py
+
+Actual line-detection ROS2 node currently used by `detect_line.launch.py`.
+
+Main jobs:
+
+- Open the USB camera.
+- Run UNet lane segmentation.
+- Call `lane_local_core.py` to calculate lane deviation and turn severity.
+- Write `note.txt` in the format `deviation,severity`.
+- Publish debug streams on port 8090: Original, Mask, Fit, YOLO panel placeholder.
+- Optionally publish `/lane/steering_angle`, `/lane/turn_severity`, or `/cmd_vel` if enabled by parameters.
+
+For the current car, this is the main file to check when the Fit panel, `Dev`, `Safe`, `DGuard`, `ClrL/R`, or lane locking looks wrong.
+
+### lane_local_core.py
+
+Core lane-following algorithm used by `detect_line3.py`.
+
+Main jobs:
+
+- Process the binary lane mask output by UNet.
+- Track left or right lane boundary: `SEARCH`, `LOCKED_LEFT`, `LOCKED_RIGHT`.
+- Estimate the lane center from one or two visible yellow lines.
+- Reject dashed-line false boundaries and weak/unstable line locks.
+- Handle sharp turns, U-turn recovery, near-edge protection, and debug visualization.
+- Output final `deviation` and `turn_severity`.
+
+Important debug meanings:
+
+- `Dev`: target center offset from image center. This is what `vth2ros.py` later converts into angular velocity.
+- `Lock`: current tracked side, such as `LOCKED_RIGHT`.
+- `DGuard`: whether a guard/protection rule is active.
+- `Safe`: near-edge safety side, such as `RIGHT`, `LEFT`, or `BOTH`.
+- `ClrL/R`: estimated clearance from target point to lane boundaries.
+- `NearL/R`: near-camera independent scan distance to visible left/right line.
+
+This is the most important file for problems like pressing the left/right line, early turning, wrong boundary lock, or dashed-line interference.
+
+### vth2ros.py
+
+Converts the deviation written in `note.txt` into ROS2 `Twist` velocity.
+
+Main jobs:
+
+- Read `note.txt`.
+- Use PID control to convert `deviation` into `angular.z`.
+- Reduce forward speed when `turn_severity` is high.
+- Limit angular velocity and angular acceleration.
+- Publish final `/cmd_vel` or `/cmd_vel_1`, depending on launch parameter.
+
+This is the main file to check when the image result looks right but the car turns too slowly, turns too sharply, or still turns briefly in the previous direction.
+
+### PID.py
+
+Simple PID controller used by `vth2ros.py`.
+
+Main jobs:
+
+- Calculate PID output from lane deviation.
+- Apply dead area, integral windup limit, and sample time.
+
+Usually do not change this file unless the PID behavior itself is wrong. Prefer tuning parameters in `AIcar_move.launch.py`.
+
+### note.txt
+
+Runtime bridge file between `detect_line3.py` and `vth2ros.py`.
+
+Format:
+
+```text
+deviation,severity
+```
+
+Example:
+
+```text
+-38.2,0.52
+```
+
+Do not manually edit while the car is running unless debugging. It is overwritten continuously by `detect_line3.py`.
+
+## Neural-network segmentation
+
+### Unet.py
+
+UNet model definition for lane segmentation.
+
+Main jobs:
+
+- Define the neural-network structure.
+- Load weights from `params/min_loss.pth` through `lane_local_core.py` or related detection code.
+
+Usually only changed if retraining or replacing the segmentation model.
+
+### data.py
+
+Image preprocessing transform used before UNet inference.
+
+Main jobs:
+
+- Resize/normalize camera images before sending them into the neural network.
+
+### params/
+
+Model parameter directory.
+
+Important file:
+
+- `params/min_loss.pth`: trained UNet weight file for lane segmentation.
+
+### result/
+
+Output/debug result directory. Usually not part of control logic.
+
+## Camera and utility files
+
+### picget_camera.py
+
+Camera capture/helper script.
+
+Main jobs:
+
+- Test or fetch camera frames.
+- Useful when debugging camera index, resolution, or V4L2 device path.
+
+### test_camera.py
+
+Small camera test script.
+
+Main jobs:
+
+- Quickly verify whether a camera can open and return frames.
+
+### detect.sh
+
+Shell helper script for launching or testing detection.
+
+Main jobs:
+
+- Convenience wrapper, not the core algorithm.
+
+### utils.py
+
+Small shared utility functions.
+
+Main jobs:
+
+- Helper methods used by older scripts or model code.
+
+## YOLO traffic-sign chain
+
+### yolov8_detector.py
+
+YOLOv8 traffic-sign detection node.
+
+Main jobs:
+
+- Open camera or image stream.
+- Detect traffic signs such as green light, speed limit, stop/release signs.
+- Publish detection results for rule adaptation.
+
+### yolo_rule_adapter.py
+
+Converts YOLO detections into rule/status messages used by the car behavior chain.
+
+Main jobs:
+
+- Receive detected sign classes and confidence.
+- Apply confidence/filtering rules.
+- Publish mapped rule state.
+
+### velpub.py
+
+Traffic-sign and velocity bridge script used by the YOLO-to-velocity chain.
+
+Main jobs:
+
+- Combine sign rules with velocity publishing.
+- Slow down or release speed limit according to recognized signs.
+- It should not be responsible for normal lane center calculation.
+
+Important note:
+
+- For normal three-command line following with `/cmd_vel`, lane steering mainly comes from `detect_line3.py -> note.txt -> vth2ros.py`.
+- Speed-limit signs should only affect speed now, not force a fixed right turn.
+
+### mock_traffic_sign_detector.py
+
+Fake traffic-sign detector for testing without YOLO.
+
+Main jobs:
+
+- Publish simulated sign detections.
+- Useful for testing rule behavior without camera/model detection.
+
+### traffic_sign_record.py
+
+Records traffic-sign detection messages.
+
+Main jobs:
+
+- Save detection/rule messages for later replay or debugging.
+
+### traffic_sign_replay.py
+
+Replays recorded traffic-sign data.
+
+Main jobs:
+
+- Reproduce old sign-detection situations without running the detector live.
+
+### validate_yolov8_config.py
+
+YOLO configuration validation helper.
+
+Main jobs:
+
+- Check model/config paths and basic YOLO setup before launch.
+
+## Older line-following versions and backups
+
+### detect_line.py
+
+Old minimal entry file. Not the current main line-following implementation.
+
+### detect_line1.py
+
+Old minimal entry file. Not the current main line-following implementation.
+
+### detect_line2.py
+
+Older line-following implementation.
+
+Main jobs:
+
+- Earlier camera/segmentation/control logic before `detect_line3.py`.
+- Useful only as historical reference.
+
+### backup.py
+
+Old backup script.
+
+Main jobs:
+
+- Reference for older behavior.
+- Do not treat as current runtime code unless launch files explicitly call it.
+
+### backup1.py
+
+Old backup script.
+
+Main jobs:
+
+- Reference for older behavior.
+- Do not treat as current runtime code unless launch files explicitly call it.
+
+### test_1(复件).py
+
+Old copied test script.
+
+Main jobs:
+
+- Historical experiment/test code.
+- Not part of normal launch chain.
+
+### Test_PID.py
+
+PID test/demo script.
+
+Main jobs:
+
+- Test PID behavior separately from ROS2 runtime.
+
+### velpub.py1
+
+Backup copy of an older `velpub.py`.
+
+Main jobs:
+
+- Historical reference only.
+
+### velpub2.py, velpub3.py, velpub4.py, velpub5.py
+
+Older velocity publishing experiments.
+
+Main jobs:
+
+- Historical versions of velocity/sign-control behavior.
+- Do not change these for current car behavior unless intentionally comparing old logic.
+
+### velpub_1.py
+
+Small old velocity helper/test file.
+
+Main jobs:
+
+- Historical or experimental velocity publishing.
+
+### velpub_backup.py
+
+Backup of old velocity publisher logic.
+
+Main jobs:
+
+- Reference for previous implementation.
+
+## Runtime/state files
+
+### flag.txt
+
+Small state flag file used by old or auxiliary scripts.
+
+Main jobs:
+
+- Runtime status storage.
+- Avoid relying on it unless the active launch chain reads it.
+
+### PID.pyc
+
+Compiled Python bytecode for `PID.py`.
+
+Main jobs:
+
+- Generated cache/runtime artifact.
+- Do not edit manually.
+
+### __pycache__/
+
+Python bytecode cache directory.
+
+Main jobs:
+
+- Generated automatically by Python.
+- Not source code.
+
+## Related launch files outside this directory
+
+These files are in:
+
+- C:\Users\xyj\Desktop\save\yahboom_ws（new）\src\velpub\launch
+
+### detect_line.launch.py
+
+Starts the actual line-detection node.
+
+Usually launches:
+
+- `detect_line3.py`
+
+### AIcar_move.launch.py
+
+Starts the velocity converter node.
+
+Usually launches:
+
+- `vth2ros.py`
+
+Important parameters:
+
+- `cmd_vel_topic`: final velocity topic, usually `/cmd_vel`.
+- `P`, `I`, `D`: PID parameters.
+- `MaxAngularDelta`: angular velocity change limit.
+- `TurnSlowdownGain`: slowdown strength in turns.
+- `SignFlipReset`: clears old PID/turn state when deviation direction flips.
+
+### yolov8_to_velpub.launch.py
+
+Starts the YOLO-to-velocity/rule bridge chain.
+
+Usually involves:
+
+- YOLO detection.
+- Rule adapter.
+- `velpub.py`.
+
+Use this when testing sign behavior together with driving behavior.
+
+### yolov8_detector.launch.py
+
+Starts only YOLO detector.
+
+### yolo_rule_adapter.launch.py
+
+Starts only the YOLO rule adapter.
+
+### yolov8_rule_bridge.launch.py
+
+Starts YOLO rule bridge related nodes.
+
+### mock_traffic_sign_detector.launch.py
+
+Starts fake sign detector for rule testing.
+
+### mock_to_velpub.launch.py
+
+Connects mock sign detector to velocity/rule publisher.
+
+### get_yolo_rst.launch.py
+
+Helper launch for getting YOLO results.
+
+## Practical edit rule
+
+For normal line-following problems:
+
+1. If the Fit panel/mask/Dev is wrong, check `lane_local_core.py` and `detect_line3.py`.
+2. If Dev looks right but the car turns wrong or reacts slowly, check `vth2ros.py` and `AIcar_move.launch.py`.
+3. If sign detection affects driving incorrectly, check `yolov8_detector.py`, `yolo_rule_adapter.py`, and `velpub.py`.
+4. After editing active runtime files, sync source files to the install directory or rebuild.
+

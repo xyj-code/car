@@ -1,0 +1,11 @@
+float32 mask_x_left
+float32 mask_x_right
+float32 mask_y_top
+float32 mask_y_bot
+float32 center_target
+float32 vel_x
+float32 vel_y_p
+float32 vel_y_d
+float32 vel_z_p
+float32 vel_z_d
+int8 en

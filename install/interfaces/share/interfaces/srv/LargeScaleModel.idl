@@ -1,0 +1,15 @@
+// generated from rosidl_adapter/resource/srv.idl.em
+// with input from interfaces/srv/LargeScaleModel.srv
+// generated code does not contain a copyright notice
+
+
+module interfaces {
+  module srv {
+    struct LargeScaleModel_Request {
+      string request_json;
+    };
+    struct LargeScaleModel_Response {
+      string response_json;
+    };
+  };
+};
