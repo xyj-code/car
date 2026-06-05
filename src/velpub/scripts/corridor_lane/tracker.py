@@ -504,7 +504,9 @@ class CorridorLaneTracker:
 
         lookahead_y = self._clip(lookahead_y, TOP_MASK_ROW, h - 1)
         heading = self._clip(self._poly_heading(fit_coef, lookahead_y), -HEADING_LIMIT_SHARP, HEADING_LIMIT_SHARP)
-        target_x = self._poly_x(fit_coef, lookahead_y) + (heading * heading_gain)
+        # Image y grows downward, while the car moves toward smaller y in the
+        # overhead view.  Steering preview must therefore use -dx/dy.
+        target_x = self._poly_x(fit_coef, lookahead_y) - (heading * heading_gain)
 
         if left_coef is not None:
             left_x = self._poly_x(left_coef, lookahead_y)

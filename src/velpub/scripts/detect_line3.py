@@ -20,9 +20,10 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from corridor_lane import CorridorLaneTracker  # noqa: E402
 from lane_local_core import (  # noqa: E402
+    LaneTracker,
     build_debug_visualization,
+    enhance_red_lane_mask,
     load_unet_model,
     postprocess_lane_mask,
     run_unet_inference,
@@ -236,7 +237,7 @@ class LaneKeepLocalNode(Node):
 
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.net = load_unet_model(self.device, weights_path=self.weights_path)
-        self.tracker = CorridorLaneTracker()
+        self.tracker = LaneTracker()
 
         self._open_camera()
         if self.enable_stream_server:
@@ -366,7 +367,8 @@ class LaneKeepLocalNode(Node):
         t_start = time.time()
         mask = run_unet_inference(frame, self.net, self.device)
         mask = postprocess_lane_mask(mask)
-        deviation, severity = self.tracker.process_lane_lock_on(mask)
+        mask = enhance_red_lane_mask(frame, mask)
+        deviation, severity = self.tracker.process_lane_lock_on(mask, frame)
         fit_vis = build_debug_visualization(mask, self.tracker, deviation, t_start)
         mask_vis = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
 

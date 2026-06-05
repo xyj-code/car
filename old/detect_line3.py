@@ -23,6 +23,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from lane_local_core import (  # noqa: E402
     LaneTracker,
     build_debug_visualization,
+    enhance_red_lane_mask,
     load_unet_model,
     postprocess_lane_mask,
     run_unet_inference,
@@ -366,7 +367,8 @@ class LaneKeepLocalNode(Node):
         t_start = time.time()
         mask = run_unet_inference(frame, self.net, self.device)
         mask = postprocess_lane_mask(mask)
-        deviation, severity = self.tracker.process_lane_lock_on(mask)
+        mask = enhance_red_lane_mask(frame, mask)
+        deviation, severity = self.tracker.process_lane_lock_on(mask, frame)
         fit_vis = build_debug_visualization(mask, self.tracker, deviation, t_start)
         mask_vis = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
 

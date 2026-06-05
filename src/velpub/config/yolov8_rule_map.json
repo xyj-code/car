@@ -35,8 +35,8 @@
       "group": "review"
     },
     "警告": {
-      "legacy_sign_id": -1,
-      "group": "unmapped"
+      "legacy_sign_id": 8,
+      "group": "required"
     },
     "行人": {
       "legacy_sign_id": 9,

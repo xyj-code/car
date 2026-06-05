@@ -106,6 +106,26 @@ TURN_SPAN_SCALE = 40.0
 HEADING_LIMIT_SHARP = 2.7
 MAX_TARGET_STEP_SHARP = 44.0
 HISTORY_WEIGHT_SHARP = 0.40
+WEAK_SINGLE_SIDE_MAX_POINTS = 3
+WEAK_SINGLE_SIDE_TURN_LIMIT = 0.45
+WEAK_SINGLE_SIDE_CURVE_LIMIT = 24.0
+WEAK_SINGLE_SIDE_FAR_MIN_PIXELS = 220
+WEAK_SINGLE_SIDE_FAR_BALANCE_RATIO = 2.4
+WEAK_SINGLE_SIDE_HEADING_CORR_CAP = 8.0
+WEAK_SINGLE_SIDE_TARGET_CAP = 13.3
+STRAIGHT_FRAGMENT_MAX_CTRL_POINTS = 2
+STRAIGHT_FRAGMENT_TURN_LIMIT = 0.18
+STRAIGHT_FRAGMENT_CURVE_LIMIT = 8.0
+STRAIGHT_FRAGMENT_MIN_BLOBS = 5
+STRAIGHT_FRAGMENT_MIN_SIDE_PIXELS = 55
+STRAIGHT_FRAGMENT_TARGET_CAP = 16.0
+STRAIGHT_FRAGMENT_HISTORY_MAX = 0.20
+STRAIGHT_FRAGMENT_STEP_LIMIT = 64.0
+SPARSE_STRAIGHT_MAX_CTRL_POINTS = 3
+SPARSE_STRAIGHT_TURN_LIMIT = 0.22
+SPARSE_STRAIGHT_CURVE_LIMIT = 12.0
+SPARSE_STRAIGHT_DEV_TRIGGER = 24.0
+SPARSE_STRAIGHT_FRAGMENT_MIN_BLOBS = 2
 
 # Curve-fit robustness
 # 稳健拟合：离群点过滤 + 加权拟合 + 拟合质量门控。
@@ -182,6 +202,16 @@ BRANCH_FORCE_RELOCK_CURVE = 52.0
 BRANCH_FORCE_RELOCK_RATIO = 1.18
 BRANCH_FORCE_RELOCK_HEADING = 0.10
 BRANCH_FORCE_RELOCK_SLOPE = 0.14
+# 急弯左右边线语义反转纠正：
+# 只在“单边强急弯 + 线条近远趋势与当前输出方向矛盾”时触发。
+# 这样正常右弯的 LOCKED_LEFT 不会因为 Curve 大而被误改。
+SEMANTIC_FLIP_TURN_IND = 0.88
+SEMANTIC_FLIP_CURVE = 42.0
+SEMANTIC_FLIP_TREND_PIXELS = 3.0
+SEMANTIC_FLIP_WEAK_DEV = 35.0
+SEMANTIC_FLIP_MIN_POINTS = 4
+SEMANTIC_FLIP_STEP_LIMIT = 72.0
+SEMANTIC_FLIP_HISTORY_MAX = 0.18
 RECOVERY_TURN_IND = 0.90
 RECOVERY_MAX_POINTS = 1
 RECOVERY_MIN_FAR_PIXELS = 70
@@ -190,6 +220,37 @@ RECOVERY_TARGET_BIAS = 84.0
 RECOVERY_STEP_LIMIT = 74.0
 RECOVERY_HISTORY_MAX = 0.18
 RECOVERY_SENTINEL_DEVIATION = 175.0
+CENTER_REF_EXCLUDE_HALF_WIDTH = 10
+
+# Red lane semantics. Red is a hard right-boundary hint; yellow remains geometry-only.
+RED_RIGHT_CONFIRM_FRAMES = 2
+RED_RIGHT_MIN_PIXELS = 18
+RED_RIGHT_MIN_RATIO = 0.30
+RED_RIGHT_MIN_COLOR_RATIO = 0.72
+RED_RIGHT_YELLOW_MARGIN = 2.0
+RED_SAMPLE_RADIUS = 3
+RED_HUE_LOW_MAX = 14
+RED_HUE_HIGH_MIN = 170
+YELLOW_HUE_MIN = 18
+YELLOW_HUE_MAX = 45
+COLOR_MIN_SAT = 70
+COLOR_MIN_VAL = 55
+RED_ENHANCE_MIN_PIXELS = 45
+RED_ENHANCE_MIN_OVERLAP_RATIO = 0.35
+RED_ENHANCE_SUPPORT_RADIUS = 34
+RED_ENHANCE_FIT_Y_PAD = 8
+RED_ENHANCE_FIT_X_PAD = 18
+RED_ENHANCE_DRAW_RADIUS = 5
+RED_ENHANCE_MIN_SPAN = 18
+RED_RIGHT_LEFT_BOOST_GAIN = 1.18
+RED_RIGHT_LEFT_BOOST_MIN_DEV = 6.0
+RED_PRETURN_LOOKAHEAD_Y = 140
+RED_PRETURN_LEFT_BIAS = 12.0
+RED_PRETURN_HEADING_THRESH = 0.10
+RED_PRETURN_SLOPE_THRESH = 0.055
+RED_PRETURN_TREND_THRESH = 6.0
+RED_PRETURN_TURN_IND_THRESH = 0.28
+RED_PRETURN_CURVE_THRESH = 14.0
 
 
 class LaneTracker:
@@ -230,6 +291,15 @@ class LaneTracker:
         self.recovery_direction = 1.0
         # 拟合一致性（0~1）：新旧拟合几何偏差越大 → 越低 → 越信任当前观测（巡线模式）。
         self.fit_coherence = 1.0
+        self.red_right_confirm = 0
+        self.red_right_active = False
+        self.last_color_stats = {
+            'red_ratio': 0.0,
+            'yellow_ratio': 0.0,
+            'red_pixels': 0,
+            'yellow_pixels': 0,
+            'sample_pixels': 0,
+        }
         self.vis_data = {}
     def get_biggest_blob_centroid(self, img_slice):
         """
@@ -304,6 +374,17 @@ class LaneTracker:
         return float(nearest[0])
 
     @staticmethod
+    def _near_far_dx(points):
+        """返回边线从近场到远场的横向趋势：far_x - near_x。"""
+        if len(points) < 2:
+            return 0.0
+        near = max(points, key=lambda p: float(p[1]))
+        far = min(points, key=lambda p: float(p[1]))
+        if abs(float(near[1]) - float(far[1])) < 1.0:
+            return 0.0
+        return float(far[0]) - float(near[0])
+
+    @staticmethod
     def _dynamic_control_params(turn_indicator):
         """
         根据 turn_indicator 动态计算控制参数。
@@ -319,6 +400,17 @@ class LaneTracker:
         heading_gain = HEADING_GAIN * (0.90 + (0.35 * turn_indicator))
         return heading_limit, step_limit, history_weight, heading_gain
 
+    @staticmethod
+    def _center_ref_excluded(mode, x_global, center_screen):
+        """Reject candidate points that fall too close to the screen center."""
+        x_global = float(x_global)
+        center_screen = float(center_screen)
+        if mode == "LOCKED_LEFT":
+            return x_global >= (center_screen - CENTER_REF_EXCLUDE_HALF_WIDTH)
+        if mode == "LOCKED_RIGHT":
+            return x_global <= (center_screen + CENTER_REF_EXCLUDE_HALF_WIDTH)
+        return False
+
     def _far_field_balance(self, binary_warped, center_screen):
         """
         统计远场区域左右两半的有效像素数量。
@@ -331,6 +423,11 @@ class LaneTracker:
         left_strength = int(np.count_nonzero(far_roi[:, :center_screen]))
         right_strength = int(np.count_nonzero(far_roi[:, center_screen:]))
         return left_strength, right_strength
+
+    def _fragment_blob_count(self, binary_warped):
+        roi = binary_warped[ZONE_START:ZONE_END, :]
+        contours, _ = cv2.findContours(roi, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        return sum(1 for contour in contours if cv2.contourArea(contour) >= MIN_BLOB_AREA_DASH)
 
     def _dominant_half_blob_x(self, binary_warped, center_screen, prefer_left):
         """
@@ -454,6 +551,90 @@ class LaneTracker:
         if abs(slope_hint) > 0.05:
             return 1.0 if slope_hint < 0.0 else -1.0
         return self.recovery_direction
+
+    def _sample_line_color_stats(self, frame_bgr, binary_shape, points):
+        stats = {
+            'red_ratio': 0.0,
+            'yellow_ratio': 0.0,
+            'red_pixels': 0,
+            'yellow_pixels': 0,
+            'sample_pixels': 0,
+        }
+        if frame_bgr is None or not points:
+            return stats
+
+        mask_h, mask_w = binary_shape[:2]
+        frame_h, frame_w = frame_bgr.shape[:2]
+        if mask_h <= 0 or mask_w <= 0 or frame_h <= 0 or frame_w <= 0:
+            return stats
+
+        patches = []
+        radius = int(RED_SAMPLE_RADIUS)
+        for px, py in points:
+            fx = int(round(float(px) * float(frame_w) / float(mask_w)))
+            fy = int(round(float(py) * float(frame_h) / float(mask_h)))
+            x0 = max(0, fx - radius)
+            x1 = min(frame_w, fx + radius + 1)
+            y0 = max(0, fy - radius)
+            y1 = min(frame_h, fy + radius + 1)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            patch = frame_bgr[y0:y1, x0:x1]
+            if patch.size:
+                patches.append(patch.reshape(-1, 3))
+
+        if not patches:
+            return stats
+
+        bgr = np.concatenate(patches, axis=0).astype(np.uint8)
+        hsv = cv2.cvtColor(bgr.reshape(-1, 1, 3), cv2.COLOR_BGR2HSV).reshape(-1, 3)
+
+        b = bgr[:, 0].astype(np.float32)
+        g = bgr[:, 1].astype(np.float32)
+        r = bgr[:, 2].astype(np.float32)
+        h = hsv[:, 0].astype(np.float32)
+        s = hsv[:, 1].astype(np.float32)
+        v = hsv[:, 2].astype(np.float32)
+
+        vivid = (s >= COLOR_MIN_SAT) & (v >= COLOR_MIN_VAL)
+        red_hue = (h <= RED_HUE_LOW_MAX) | (h >= RED_HUE_HIGH_MIN)
+        yellow_hue = (h >= YELLOW_HUE_MIN) & (h <= YELLOW_HUE_MAX)
+        # Yellow has high R and high G; reliable red must have R clearly above both.
+        red_rgb = (r >= 80.0) & (r > (g * 1.22 + 8.0)) & (r > (b * 1.45 + 12.0))
+        yellow_rgb = (r >= 90.0) & (g >= 80.0) & (r > (b * 1.35 + 10.0)) & (g > (b * 1.25 + 10.0))
+
+        red_mask = vivid & red_hue & red_rgb
+        yellow_mask = vivid & yellow_hue & yellow_rgb
+        red_pixels = int(np.count_nonzero(red_mask))
+        yellow_pixels = int(np.count_nonzero(yellow_mask))
+        vivid_pixels = int(np.count_nonzero(vivid))
+        color_pixels = max(1, red_pixels + yellow_pixels)
+
+        stats['red_pixels'] = red_pixels
+        stats['yellow_pixels'] = yellow_pixels
+        stats['sample_pixels'] = vivid_pixels
+        stats['red_ratio'] = float(red_pixels) / float(max(1, vivid_pixels))
+        stats['yellow_ratio'] = float(yellow_pixels) / float(max(1, vivid_pixels))
+        stats['red_color_ratio'] = float(red_pixels) / float(color_pixels)
+        return stats
+
+    def _update_red_right_semantic(self, frame_bgr, binary_shape, points):
+        stats = self._sample_line_color_stats(frame_bgr, binary_shape, points)
+        self.last_color_stats = stats
+
+        red_reliable = (
+            stats.get('red_pixels', 0) >= RED_RIGHT_MIN_PIXELS
+            and stats.get('red_ratio', 0.0) >= RED_RIGHT_MIN_RATIO
+            and stats.get('red_color_ratio', 0.0) >= RED_RIGHT_MIN_COLOR_RATIO
+            and stats.get('red_pixels', 0) >= (stats.get('yellow_pixels', 0) * RED_RIGHT_YELLOW_MARGIN)
+        )
+        if red_reliable:
+            self.red_right_confirm = min(RED_RIGHT_CONFIRM_FRAMES, self.red_right_confirm + 1)
+        else:
+            self.red_right_confirm = max(0, self.red_right_confirm - 1)
+
+        self.red_right_active = self.red_right_confirm >= RED_RIGHT_CONFIRM_FRAMES
+        return self.red_right_active, stats
 
     def find_opposite_line(self, binary_warped, mode, y_levels, ref_points, ref_coef, lookahead_y):
         """
@@ -710,7 +891,7 @@ class LaneTracker:
 
         return result
 
-    def process_lane_lock_on(self, binary_warped):
+    def process_lane_lock_on(self, binary_warped, frame_bgr=None):
         """
         单帧控制主流程（最关键入口）。
 
@@ -733,6 +914,8 @@ class LaneTracker:
         prev_turn_indicator = float(self.turn_indicator)
         weak_turn_indicator_floor = 0.0
         search_lock_source = None
+        red_right_forced = False
+        color_stats = self.last_color_stats
 
         # 2. 分层切片跟踪：按“预测位置 + 候选评分”选每层最可信点
         if self.mode == "SEARCH":
@@ -816,6 +999,8 @@ class LaneTracker:
                 scored = []
                 for cx_local, area in candidates[:6]:
                     x_global = float(x_min + cx_local)
+                    if self._center_ref_excluded(self.mode, x_global, center_screen):
+                        continue
                     dx = abs(x_global - predicted_x)
                     score = (-1.8 * dx) + (0.035 * area)
 
@@ -889,7 +1074,22 @@ class LaneTracker:
                         weak_turn_indicator_floor,
                         prev_turn_indicator * TURN_INDICATOR_DECAY_WEAK
                     )
+                if points:
+                    red_right_forced, color_stats = self._update_red_right_semantic(
+                        frame_bgr,
+                        binary_warped.shape,
+                        points,
+                    )
+                    if red_right_forced:
+                        self.mode = "LOCKED_RIGHT"
+                        self.preferred_mode = "LOCKED_RIGHT"
+                        self.side_switch_counter = 0
             else:
+                red_right_forced, color_stats = self._update_red_right_semantic(
+                    frame_bgr,
+                    binary_warped.shape,
+                    [],
+                )
                 self.lost_counter += 1
                 if self.lost_counter > GHOST_MODE_LIMIT:
                     self.mode = "SEARCH"
@@ -908,7 +1108,7 @@ class LaneTracker:
             self.junction_cooldown = max(0, self.junction_cooldown - 1)
 
         # 3. 连续跨中心线确认后才切换左右锁定，避免单帧误判
-        if junction_active:
+        if junction_active or red_right_forced:
             # 交叉口歧义阶段：冻结左右切换，防止被隔壁车道线误导。
             self.side_switch_counter = 0
         else:
@@ -1291,13 +1491,14 @@ class LaneTracker:
         # 先给目标点一个“方向偏置”，并为下一帧提前切换锁定边。
         weak_tracking_now = (control_points_count <= BRANCH_RELOCK_MAX_POINTS) or (fit_source in ("history", "weak", "point", "point_hist", "none"))
         strong_curve_wrong_side = (
-            (not junction_active)
+            (not red_right_forced)
+            and (not junction_active)
             and (not dual_ok)
             and opp_line_x is None
             and turn_indicator_frame > BRANCH_FORCE_RELOCK_TURN_IND
             and curve_score > BRANCH_FORCE_RELOCK_CURVE
         )
-        if (not junction_active) and (not dual_ok) and turn_indicator_frame > BRANCH_RELOCK_TURN_IND and weak_tracking_now:
+        if (not red_right_forced) and (not junction_active) and (not dual_ok) and turn_indicator_frame > BRANCH_RELOCK_TURN_IND and weak_tracking_now:
             if self.mode == "LOCKED_RIGHT":
                 if far_left_strength > max(BRANCH_RELOCK_MIN_PIXELS, far_right_strength * BRANCH_RELOCK_STRENGTH_RATIO):
                     branch_bias_direction = 1.0
@@ -1367,6 +1568,13 @@ class LaneTracker:
         target_x = float(self.last_target)
         lower = 8.0
         upper = float(w - 8.0)
+        weak_single_side = False
+        straight_fragment_guard = False
+        sparse_straight_guard = False
+        semantic_flip_guard = False
+        red_preturn_active = False
+        edge_trend_dx = self._near_far_dx(points)
+        fragment_blob_count = 0
 
         if dual_ok and dual_left_x is not None and dual_right_x is not None:
             lower = float(dual_left_x + MIN_EDGE_CLEARANCE)
@@ -1381,17 +1589,85 @@ class LaneTracker:
                 target_x = float(dual_center_x)
 
         elif center_track_available:
+            if (
+                red_right_forced
+                and shift_mode == "LOCKED_RIGHT"
+                and fit_coef_to_draw is not None
+                and (
+                    turn_indicator_frame >= RED_PRETURN_TURN_IND_THRESH
+                    or curve_score >= RED_PRETURN_CURVE_THRESH
+                )
+                and (
+                    heading > RED_PRETURN_HEADING_THRESH
+                    or slope_hint > RED_PRETURN_SLOPE_THRESH
+                    or edge_trend_dx > RED_PRETURN_TREND_THRESH
+                )
+            ):
+                red_preturn_active = True
+                preturn_lookahead_y = min(lookahead_y, RED_PRETURN_LOOKAHEAD_Y)
+                line_x = float(np.polyval(fit_coef_to_draw, preturn_lookahead_y))
+                heading = float((2.0 * fit_coef_to_draw[0] * preturn_lookahead_y) + fit_coef_to_draw[1])
+                heading = float(np.clip(heading, -heading_limit_current, heading_limit_current))
+
             heading_corr = heading * dynamic_heading_gain
             # 丢线 / 弱观测时，heading*gain 可能大幅超过中心偏移量，
             # 把目标推到屏幕中心的错误一侧（例如左转弯中反而右转）。
-            # 此时将修正量限制在"中心偏移幅度的 50%"以内，
+            # 此时将修正量限制在“中心偏移幅度的 50%”以内，
             # 确保修正方向不会逆转 deviation 的符号。
             if control_points_count <= 1 or fit_source in ("history", "point_hist"):
                 center_offset = line_x - float(center_screen)
                 if abs(center_offset) > 4.0:
                     corr_cap = abs(center_offset) * 0.50
                     heading_corr = float(np.clip(heading_corr, -corr_cap, corr_cap))
-            target_x = float(line_x + heading_corr)
+            weak_single_side = (
+                (not dual_ok)
+                and center_source in ("CENTER_LEFT", "CENTER_RIGHT")
+                and control_points_count <= WEAK_SINGLE_SIDE_MAX_POINTS
+                and turn_indicator_frame < WEAK_SINGLE_SIDE_TURN_LIMIT
+                and curve_score < WEAK_SINGLE_SIDE_CURVE_LIMIT
+                and (opp_line_x is None or opp_hits < OPP_MIN_HITS)
+                and min(far_left_strength, far_right_strength) >= WEAK_SINGLE_SIDE_FAR_MIN_PIXELS
+                and max(far_left_strength, far_right_strength) <= (
+                    min(far_left_strength, far_right_strength) * WEAK_SINGLE_SIDE_FAR_BALANCE_RATIO
+                )
+            )
+            fragment_blob_count = self._fragment_blob_count(binary_warped)
+            straight_fragment_guard = (
+                (not weak_single_side)
+                and (not dual_ok)
+                and center_source in ("CENTER_LEFT", "CENTER_RIGHT")
+                and control_points_count <= STRAIGHT_FRAGMENT_MAX_CTRL_POINTS
+                and fit_source in ("history", "point", "point_hist", "weak")
+                and turn_indicator_frame < STRAIGHT_FRAGMENT_TURN_LIMIT
+                and curve_score < STRAIGHT_FRAGMENT_CURVE_LIMIT
+                and (opp_line_x is None or opp_hits < OPP_MIN_HITS)
+                and fragment_blob_count >= STRAIGHT_FRAGMENT_MIN_BLOBS
+                and min(far_left_strength, far_right_strength) >= STRAIGHT_FRAGMENT_MIN_SIDE_PIXELS
+            )
+            if weak_single_side:
+                heading_corr = float(np.clip(
+                    heading_corr,
+                    -WEAK_SINGLE_SIDE_HEADING_CORR_CAP,
+                    WEAK_SINGLE_SIDE_HEADING_CORR_CAP,
+                ))
+            candidate_target_x = float(line_x + heading_corr)
+            if red_preturn_active:
+                candidate_target_x -= RED_PRETURN_LEFT_BIAS
+            sparse_straight_guard = (
+                (not straight_fragment_guard)
+                and (not dual_ok)
+                and (not junction_active)
+                and (not uturn_active)
+                and center_source in ("CENTER_LEFT", "CENTER_RIGHT")
+                and control_points_count <= SPARSE_STRAIGHT_MAX_CTRL_POINTS
+                and fit_source in ("new", "history", "point", "point_hist", "weak")
+                and turn_indicator_frame < SPARSE_STRAIGHT_TURN_LIMIT
+                and curve_score < SPARSE_STRAIGHT_CURVE_LIMIT
+                and fragment_blob_count >= SPARSE_STRAIGHT_FRAGMENT_MIN_BLOBS
+                and abs(candidate_target_x - float(center_screen)) >= SPARSE_STRAIGHT_DEV_TRIGGER
+            )
+            straight_fragment_guard = straight_fragment_guard or sparse_straight_guard
+            target_x = candidate_target_x
 
             if shift_mode == "LOCKED_LEFT":
                 lower = float(edge_line_x + MIN_EDGE_CLEARANCE)
@@ -1407,6 +1683,21 @@ class LaneTracker:
             if upper <= lower:
                 lower = float(line_x - 2.0)
                 upper = float(line_x + 2.0)
+
+            if weak_single_side:
+                straight_lower = float(center_screen - WEAK_SINGLE_SIDE_TARGET_CAP)
+                straight_upper = float(center_screen + WEAK_SINGLE_SIDE_TARGET_CAP)
+                target_x = float(np.clip(target_x, straight_lower, straight_upper))
+                lower = min(lower, straight_lower)
+                upper = max(upper, straight_upper)
+            elif straight_fragment_guard:
+                straight_lower = float(center_screen - STRAIGHT_FRAGMENT_TARGET_CAP)
+                straight_upper = float(center_screen + STRAIGHT_FRAGMENT_TARGET_CAP)
+                target_x = float(np.clip(target_x, straight_lower, straight_upper))
+                lower = min(lower, straight_lower)
+                upper = max(upper, straight_upper)
+                target_step_limit = max(target_step_limit, STRAIGHT_FRAGMENT_STEP_LIMIT)
+                history_weight_current = min(history_weight_current, STRAIGHT_FRAGMENT_HISTORY_MAX)
         else:
             target_x = (self.last_target * 0.96) + (center_screen * 0.04)
             center_source = "CENTER_GHOST"
@@ -1455,6 +1746,14 @@ class LaneTracker:
         self.last_target = final_target
 
         deviation = final_target - center_screen
+        red_left_boost_active = False
+        if (
+            red_right_forced
+            and (not recovery_active)
+            and deviation < (-RED_RIGHT_LEFT_BOOST_MIN_DEV)
+        ):
+            deviation *= RED_RIGHT_LEFT_BOOST_GAIN
+            red_left_boost_active = True
 
         # 7. 输出转弯强度（给客户端降速）：融合偏差、曲率、丢线、骑线风险
         dev_score = min(1.0, abs(deviation) / 110.0)
@@ -1516,6 +1815,16 @@ class LaneTracker:
             'recover_dir': int(self.recovery_direction),
             'pref_mode': self.preferred_mode if self.preferred_mode is not None else "NONE",
             'pend_mode': pending_mode_switch if pending_mode_switch is not None else "NONE",
+            'frag_guard': 1 if straight_fragment_guard else 0,
+            'sem_flip': 1 if semantic_flip_guard else 0,
+            'red_force': 1 if red_right_forced else 0,
+            'red_conf': int(self.red_right_confirm),
+            'red_ratio': round(float(color_stats.get('red_ratio', 0.0)), 2),
+            'yellow_ratio': round(float(color_stats.get('yellow_ratio', 0.0)), 2),
+            'red_preturn': 1 if red_preturn_active else 0,
+            'red_left_boost': 1 if red_left_boost_active else 0,
+            'edge_dx': round(edge_trend_dx, 1),
+            'frags': int(fragment_blob_count),
             'far_l': int(far_left_strength),
             'far_r': int(far_right_strength),
             'clear_l': round(clearance_left, 1),
@@ -1603,6 +1912,131 @@ def postprocess_lane_mask(out):
     out[0:TOP_MASK_ROW, :] = 0
     return out
 
+
+def enhance_red_lane_mask(frame_bgr, lane_mask):
+    """
+    Add only reliable red-line pixels from the original BGR frame to the UNet mask.
+    Yellow-line segmentation is untouched.
+    """
+    if frame_bgr is None or lane_mask is None:
+        return lane_mask
+
+    mask_h, mask_w = lane_mask.shape[:2]
+    if mask_h <= 0 or mask_w <= 0:
+        return lane_mask
+
+    frame_small = cv2.resize(frame_bgr, (mask_w, mask_h), interpolation=cv2.INTER_LINEAR)
+    hsv = cv2.cvtColor(frame_small, cv2.COLOR_BGR2HSV)
+
+    b = frame_small[:, :, 0].astype(np.float32)
+    g = frame_small[:, :, 1].astype(np.float32)
+    r = frame_small[:, :, 2].astype(np.float32)
+    h = hsv[:, :, 0].astype(np.float32)
+    s = hsv[:, :, 1].astype(np.float32)
+    v = hsv[:, :, 2].astype(np.float32)
+
+    vivid = (s >= COLOR_MIN_SAT) & (v >= COLOR_MIN_VAL)
+    red_hue = (h <= RED_HUE_LOW_MAX) | (h >= RED_HUE_HIGH_MIN)
+    yellow_hue = (h >= YELLOW_HUE_MIN) & (h <= YELLOW_HUE_MAX)
+
+    # Strict RGB separation keeps yellow out: yellow has G close to R, red does not.
+    red_rgb = (r >= 80.0) & (r > (g * 1.22 + 8.0)) & (r > (b * 1.45 + 12.0))
+    yellow_like = yellow_hue & (r >= 85.0) & (g >= 70.0) & (g > (r * 0.55))
+    red_raw = (vivid & red_hue & red_rgb & (~yellow_like)).astype(np.uint8) * 255
+
+    red_raw[MASK_BOTTOM_ROW:, :] = 0
+    red_raw[0:TOP_MASK_ROW, :] = 0
+
+    support_kernel = cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE,
+        ((RED_ENHANCE_SUPPORT_RADIUS * 2) + 1, (RED_ENHANCE_SUPPORT_RADIUS * 2) + 1),
+    )
+    lane_support = cv2.dilate((lane_mask > 0).astype(np.uint8) * 255, support_kernel, iterations=1)
+    red_limited = cv2.bitwise_and(red_raw, lane_support)
+
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(red_limited, connectivity=8)
+    red_keep = np.zeros_like(lane_mask, dtype=np.uint8)
+    for label in range(1, num_labels):
+        area = int(stats[label, cv2.CC_STAT_AREA])
+        if area < RED_ENHANCE_MIN_PIXELS:
+            continue
+        component = (labels == label)
+        overlap = int(np.count_nonzero(lane_support[component] > 0))
+        if overlap < int(area * RED_ENHANCE_MIN_OVERLAP_RATIO):
+            continue
+        red_keep[component] = 255
+
+    red_pixels = int(np.count_nonzero(red_keep > 0))
+    if red_pixels < RED_ENHANCE_MIN_PIXELS:
+        return lane_mask
+
+    red_keep = cv2.morphologyEx(
+        red_keep,
+        cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)),
+        iterations=1,
+    )
+    red_keep = cv2.dilate(
+        red_keep,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
+        iterations=1,
+    )
+
+    ys, xs = np.nonzero(red_keep > 0)
+    red_fit = np.zeros_like(lane_mask, dtype=np.uint8)
+    if len(xs) >= RED_ENHANCE_MIN_PIXELS:
+        x_span = int(xs.max() - xs.min())
+        y_span = int(ys.max() - ys.min())
+        if max(x_span, y_span) >= RED_ENHANCE_MIN_SPAN:
+            try:
+                y0 = max(TOP_MASK_ROW, int(ys.min()) - RED_ENHANCE_FIT_Y_PAD)
+                y1 = min(MASK_BOTTOM_ROW - 1, int(ys.max()) + RED_ENHANCE_FIT_Y_PAD)
+                x0 = max(0, int(xs.min()) - RED_ENHANCE_FIT_X_PAD)
+                x1 = min(mask_w - 1, int(xs.max()) + RED_ENHANCE_FIT_X_PAD)
+                last_pt = None
+                if x_span >= y_span:
+                    degree = 2 if len(xs) >= 80 and x_span >= 35 else 1
+                    coef = np.polyfit(xs.astype(np.float32), ys.astype(np.float32), degree)
+                    for xx in range(x0, x1 + 1):
+                        yy = float(np.polyval(coef, xx))
+                        if not np.isfinite(yy):
+                            last_pt = None
+                            continue
+                        yi = int(round(yy))
+                        if yi < y0 or yi > y1:
+                            last_pt = None
+                            continue
+                        pt = (int(xx), yi)
+                        if last_pt is not None:
+                            cv2.line(red_fit, last_pt, pt, 255, RED_ENHANCE_DRAW_RADIUS * 2)
+                        cv2.circle(red_fit, pt, RED_ENHANCE_DRAW_RADIUS, 255, -1)
+                        last_pt = pt
+                else:
+                    degree = 2 if len(xs) >= 80 and y_span >= 35 else 1
+                    coef = np.polyfit(ys.astype(np.float32), xs.astype(np.float32), degree)
+                    for yy in range(y0, y1 + 1):
+                        xx = float(np.polyval(coef, yy))
+                        if not np.isfinite(xx):
+                            last_pt = None
+                            continue
+                        xi = int(round(xx))
+                        if xi < x0 or xi > x1:
+                            last_pt = None
+                            continue
+                        pt = (xi, int(yy))
+                        if last_pt is not None:
+                            cv2.line(red_fit, last_pt, pt, 255, RED_ENHANCE_DRAW_RADIUS * 2)
+                        cv2.circle(red_fit, pt, RED_ENHANCE_DRAW_RADIUS, 255, -1)
+                        last_pt = pt
+            except (TypeError, ValueError, np.linalg.LinAlgError):
+                red_fit = np.zeros_like(lane_mask, dtype=np.uint8)
+
+    red_add = cv2.bitwise_or(red_keep, red_fit)
+    red_add[MASK_BOTTOM_ROW:, :] = 0
+    red_add[0:TOP_MASK_ROW, :] = 0
+    return cv2.bitwise_or(lane_mask, red_add)
+
+
 def build_debug_visualization(out, tracker, deviation, t_start):
     """
     绘制调试窗口（拟合曲线、目标点、状态文本等）。
@@ -1672,7 +2106,7 @@ def build_debug_visualization(out, tracker, deviation, t_start):
                     f"ClearL:{vis_data.get('clear_l', 0)} ClearR:{vis_data.get('clear_r', 0)} Hw:{vis_data['hist_w']}",
                     (5, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (170, 235, 255), 1)
         cv2.putText(vis_img,
-                    f"Rec:{vis_data.get('recover', 0)} Spin:{vis_data.get('spin', 0)} Far:{vis_data.get('far_l', 0)}/{vis_data.get('far_r', 0)} Pref:{vis_data.get('pref_mode', 'NONE')} Pend:{vis_data.get('pend_mode', 'NONE')}",
+                    f"Rec:{vis_data.get('recover', 0)} Spin:{vis_data.get('spin', 0)} FG:{vis_data.get('frag_guard', 0)} SF:{vis_data.get('sem_flip', 0)} R:{vis_data.get('red_force', 0)}/{vis_data.get('red_ratio', 0)} RP:{vis_data.get('red_preturn', 0)} RB:{vis_data.get('red_left_boost', 0)} Dx:{vis_data.get('edge_dx', 0)}",
                     (5, 180), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (255, 220, 150), 1)
         cv2.putText(vis_img, f"FPS: {fps:.1f}", (5, 198), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
                     (160, 255, 160), 1)
@@ -1705,9 +2139,10 @@ def run_client_session(conn, net, device, tracker):
 
         out = run_unet_inference(frame, net, device)
         out = postprocess_lane_mask(out)
+        out = enhance_red_lane_mask(frame, out)
         cv2.imshow("Laptop: Lane Detection Output", out)
 
-        deviation, severity = tracker.process_lane_lock_on(out)
+        deviation, severity = tracker.process_lane_lock_on(out, frame)
         payload = struct.pack(">ff", float(deviation), float(severity))
         conn.sendall(payload)
 
